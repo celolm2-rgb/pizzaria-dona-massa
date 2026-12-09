@@ -53,6 +53,14 @@ Vem de `Checkout.dc.html` e `Input.dc.html` do projeto `02dc2137-ef8c-4ce1-a78a-
 `src/domain/{cliente,pedido}.ts`. Reusa o `CardapioHeader`. Nada persiste; o CPF só aparece
 mascarado depois de digitado.
 
+## Pagamento (Stripe Checkout hospedado, 2026-11-27)
+
+Sem mockup: a página de pagamento é do Stripe. Estados novos do app (alerta de erro no formulário,
+"aguardando pagamento", "pedido não encontrado", "tempo esgotado") em
+`src/components/checkout/AvisoPagamento.tsx` e `FormularioCliente.tsx`, compostos só com `ui/Card`,
+`ui/Button` e tokens, sobre a casca `checkout/PaginaCartao.tsx` (a mesma do `PedidoConfirmado`). Copy
+aprovada pelo PO em PG-3 e PG-6 da spec `docs/superpowers/specs/2026-11-27-pagamento-stripe-design.md`.
+
 ## Fora do escopo (cardápio)
 - `ui_kits/cardapio/` (Carrinho, MontagemPizza do design system original,
   `e7eebd99-3f42-41c1-9308-431ca91d321c`) — superado pela tela dedicada acima.

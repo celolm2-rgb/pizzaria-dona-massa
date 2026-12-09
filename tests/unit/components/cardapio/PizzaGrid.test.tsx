@@ -1,6 +1,6 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { PizzaGrid } from '../../../../src/components/cardapio/PizzaGrid'
 
 describe('PizzaGrid', () => {
@@ -40,5 +40,18 @@ describe('PizzaGrid', () => {
     await user.click(botoes[0])
     expect(screen.getAllByRole('button', { name: 'Adicionar' })).toHaveLength(3)
     expect(screen.queryByText('Adicionado ✓')).not.toBeInTheDocument()
+  })
+
+  it('adicionar emite a chave do catálogo "<id>-<tamanho>", com nome, tamanho e preço do domínio', async () => {
+    const user = userEvent.setup()
+    const onAdicionar = vi.fn()
+    render(<PizzaGrid onAdicionarAoCarrinho={onAdicionar} />)
+    await user.click(screen.getAllByRole('button', { name: 'Adicionar' })[0]) // Margherita, tamanho M
+    await user.click(screen.getAllByRole('button', { name: /^G\s/ })[1]) // G na Calabresa
+    await user.click(screen.getAllByRole('button', { name: 'Adicionar' })[1])
+    expect(onAdicionar.mock.calls).toEqual([
+      [{ key: 'margherita-M', nome: 'Margherita da casa', tam: 'M', preco: 45 }],
+      [{ key: 'calabresa-G', nome: 'Calabresa da Dona', tam: 'G', preco: 60 }],
+    ])
   })
 })

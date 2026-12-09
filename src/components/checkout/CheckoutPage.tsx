@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   calcularFrete,
   calcularSubtotal,
@@ -23,7 +23,8 @@ import { itemResumoDe } from './itemResumoDe'
 export interface CheckoutPageProps {
   carrinho: ItemCarrinho[]
   onVoltar: () => void
-  onConfirmar: (dados: DadosCliente) => void
+  /** Cria o pedido e redireciona para o pagamento. Rejeita se a criação falhar. */
+  onConfirmar: (dados: DadosCliente) => Promise<void>
 }
 
 const SEM_ERROS: ErrosCliente = { nome: null, telefone: null, cpf: null }
@@ -34,6 +35,17 @@ export function CheckoutPage({ carrinho, onVoltar, onConfirmar }: CheckoutPagePr
   const [querCPF, setQuerCPF] = useState(false)
   const [cpf, setCpf] = useState('')
   const [tentou, setTentou] = useState(false)
+  const [enviando, setEnviando] = useState(false)
+  const [erroEnvio, setErroEnvio] = useState(false)
+
+  // Volta pelo histórico do navegador (bfcache): a página reaparece como saiu, com o botão desabilitado.
+  useEffect(() => {
+    function aoMostrarPagina(evento: PageTransitionEvent) {
+      if (evento.persisted) setEnviando(false)
+    }
+    window.addEventListener('pageshow', aoMostrarPagina)
+    return () => window.removeEventListener('pageshow', aoMostrarPagina)
+  }, [])
 
   const dados: DadosCliente = { nome, telefone, querCPF, cpf }
   const erros = validarDadosCliente(dados)
@@ -48,12 +60,20 @@ export function CheckoutPage({ carrinho, onVoltar, onConfirmar }: CheckoutPagePr
     if (!marcado) setCpf('') // P-3 -> A: descarta o CPF (minimização)
   }
 
-  function handleConfirmar() {
+  async function handleConfirmar() {
     if (temErros(erros)) {
       setTentou(true)
       return
     }
-    onConfirmar(dados)
+    if (enviando) return // sem envio duplo
+    setErroEnvio(false)
+    setEnviando(true)
+    try {
+      await onConfirmar(dados) // em sucesso `enviando` fica true: o navegador está saindo para o Stripe
+    } catch {
+      setEnviando(false)
+      setErroEnvio(true)
+    }
   }
 
   return (
@@ -82,6 +102,8 @@ export function CheckoutPage({ carrinho, onVoltar, onConfirmar }: CheckoutPagePr
           valores={dados}
           erros={tentou ? erros : SEM_ERROS}
           rotuloConfirmar={`Confirmar pedido · ${formatarPreco(total)}`}
+          enviando={enviando}
+          erroEnvio={erroEnvio}
           onNome={setNome}
           onTelefone={(v) => setTelefone(formatarTelefone(v))}
           onQuerCPF={handleQuerCPF}

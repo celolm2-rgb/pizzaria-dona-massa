@@ -12,11 +12,14 @@
     "test:watch": "vitest",
     "screenshot": "node scripts/screenshot.mjs",
     "test:e2e": "playwright test",
+    "dev:e2e": "vite --mode e2e --port 3102 --strictPort",
+    "stripe:listen": "stripe listen --events checkout.session.completed,checkout.session.async_payment_succeeded --forward-to localhost:3100/api/stripe/webhook",
     "gate": "npm test && npm run lint && npx tsc -b && npm run test:e2e"
   },
   "dependencies": {
     "react": "^19.2.7",
-    "react-dom": "^19.2.7"
+    "react-dom": "^19.2.7",
+    "stripe": "^23.2.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.61.1",

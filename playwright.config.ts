@@ -7,7 +7,7 @@ export default defineConfig({
   retries: process.env.CI ? 2 : 0,
   reporter: 'list',
   use: {
-    baseURL: 'http://localhost:3100',
+    baseURL: 'http://localhost:3102',
     trace: 'on-first-retry',
   },
   projects: [
@@ -17,8 +17,8 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: 'npm run dev',
-    url: 'http://localhost:3100',
+    command: 'npm run dev:e2e',
+    url: 'http://localhost:3102',
     reuseExistingServer: !process.env.CI,
   },
 })
