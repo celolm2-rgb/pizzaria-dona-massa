@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fatiasPorTamanho, listarTamanhosComPreco, PIZZAS, precoPorTamanho } from '../../../src/domain/cardapio'
+import { chaveDoItem, fatiasPorTamanho, listarTamanhosComPreco, PIZZAS, precoPorTamanho } from '../../../src/domain/cardapio'
 
 describe('precoPorTamanho', () => {
   it('P sem extra de sabor (Margherita) → R$35', () => {
@@ -84,5 +84,15 @@ describe('PIZZAS (catálogo)', () => {
         badge: { tone: 'success', label: 'Da casa' },
       },
     ])
+  })
+})
+
+describe('chaveDoItem', () => {
+  it("('margherita', 'M') → 'margherita-M'", () => {
+    expect(chaveDoItem('margherita', 'M')).toBe('margherita-M')
+  })
+
+  it("('quatroqueijos', 'G') → 'quatroqueijos-G'", () => {
+    expect(chaveDoItem('quatroqueijos', 'G')).toBe('quatroqueijos-G')
   })
 })

@@ -60,4 +60,14 @@ describe('Button', () => {
       boxShadow: 'none',
     })
   })
+
+  it('PG-5: disabled põe o atributo disabled no <button>', () => {
+    render(<Button disabled>Comprar</Button>)
+    expect(screen.getByRole('button', { name: 'Comprar' })).toBeDisabled()
+  })
+
+  it('PG-5: sem disabled, o <button> fica habilitado', () => {
+    render(<Button>Comprar</Button>)
+    expect(screen.getByRole('button', { name: 'Comprar' })).not.toBeDisabled()
+  })
 })

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { fatiasPorTamanho, listarTamanhosComPreco, PIZZAS, type Tamanho } from '../../domain/cardapio'
+import { chaveDoItem, fatiasPorTamanho, listarTamanhosComPreco, PIZZAS, type Tamanho } from '../../domain/cardapio'
 import { formatarPreco } from '../../domain/moeda'
 import { PizzaCard } from './PizzaCard'
 import { FOTO_POR_PIZZA } from './fotosPizzas'
@@ -52,7 +52,7 @@ export function PizzaGrid({ onAdicionarAoCarrinho }: PizzaGridProps = {}) {
             }
             onAdicionar={() =>
               onAdicionarAoCarrinho?.({
-                key: `${pizza.id}-${tamanho}`,
+                key: chaveDoItem(pizza.id, tamanho),
                 nome: pizza.nome,
                 tam: tamanho,
                 preco: precoSelecionado,

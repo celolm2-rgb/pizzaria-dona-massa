@@ -29,6 +29,10 @@ export function fatiasPorTamanho(tamanho: Tamanho): string {
   return TAMANHOS.find((t) => t.k === tamanho)!.fatias
 }
 
+export function chaveDoItem(pizzaId: string, tamanho: Tamanho): string {
+  return `${pizzaId}-${tamanho}`
+}
+
 export type BadgeTone = 'success' | 'highlight' | 'danger' | 'neutral'
 
 export interface Badge {

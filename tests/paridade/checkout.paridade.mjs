@@ -8,6 +8,15 @@
 // Saida: 0 = nenhuma divergencia em linha `implementa`; 1 = divergencia (ou CPF/tel no console); 2 = erro.
 // Linhas "nao verificado: hint" (inventario 68-71) e medidas "derivado" sao relatadas, sem reprovar.
 // LGPD: so dados ficticios da spec (CPF de teste 123.456.789-09); o relatorio mascara qualquer CPF/telefone.
+// -- Feature 3 (pagamento com Stripe Checkout hospedado; testador, 2026-11-27; Task T / T11) --
+// Fonte adicional: docs/superpowers/specs/2026-11-27-pagamento-stripe-design.md, "## Inventario de paridade"
+// (linhas 1-13, aqui "F3-n"; "T.5" = nota do revisor-spec sobre o hover do ui/Button com disabled nativo).
+// O Vite da regua sobe em mode 'e2e': o .env NAO e lido e o gateway e o duble (tests/e2e/apoio/gatewayDuble.ts).
+// A regua NUNCA cria sessao real nem navega para o Stripe: checkout.stripe.com e respondido pela propria regua
+// e qualquer outra requisicao a *.stripe.com e abortada e reprova. O K-C e alcancado pelo fluxo simulado
+// (pagina dublada -> webhook assinado com o segredo ficticio de tests/apoio/assinarWebhook.ts -> success_url).
+// Estados novos NAO tem mockup (PG-3, PG-5, PG-6): confere-se copy literal aprovada, tokens e componentes ui.
+// env PARIDADE_DETALHE=1 lista cada medida da Feature 3 (valor do app x esperado).
 import path from 'node:path'
 import { chromium } from 'playwright'
 import { createServer } from 'vite'
@@ -357,8 +366,10 @@ function chkOk(linha, estado, desc, actual, expected, ok, tipo = 'implementa') {
   results.push({ linha, estado, desc, actual: String(actual), expected: String(expected), tipo, ok })
 }
 // compara cada elemento do harness com o seu par no app: geometria (tolerancia 0.6px) e estilo computado
-function comparar(estado, app, linhaFn = linhaDe) {
-  for (const [m, x, y, w, h, ff, fs, lh, fw, color, bg, bt, shadow] of MOCK[estado]) {
+// `estado` e `so` (Feature 3): reusar a tabela de um estado do mockup para outro estado do app, ou so alguns nomes
+function comparar(estadoMock, app, linhaFn = linhaDe, estado = estadoMock, so = null) {
+  for (const [m, x, y, w, h, ff, fs, lh, fw, color, bg, bt, shadow] of MOCK[estadoMock]) {
+    if (so && !so.includes(m)) continue
     const a = app[m]
     const L = linhaFn(m)
     if (!a) { chkOk(L, estado, m + ' existe no app', 'ausente', 'presente', false); continue }
@@ -512,6 +523,252 @@ async function extrasKC(page, app) {
   chk(61, 'K-C', 'LGPD: DOM sem CPF/telefone completo nem nome; storage 0; sem cookie', lgpd, 'false false false 0 true')
 }
 
+// ---- Feature 3 (pagamento, 2026-11-27) ----------------------------------------------------------------------
+const BASE = 'http://localhost:' + PORT
+const RX_SESSAO_DUBLE = /^https:\/\/checkout\.stripe\.com\/c\/pay\/cs_test_e2e_\d+/
+// literais ficticios que nao podem aparecer em URL, console nem log (mesma lista do E2E, tests/e2e/checkout.spec.ts)
+const DADOS_PESSOAIS = ['Ana', 'Exemplo', '11900000000', '90000-0000', '12345678909', '123.456.789-09', '456.789']
+// copy aprovada pelo PO em 2026-11-27 (spec, "Composicao e copy"; PG-3 e PG-6)
+const COPY = {
+  erroEnvio: 'Não deu pra abrir o pagamento agora. Tenta de novo daqui a pouquinho?',
+  aguardaTitulo: 'Estamos confirmando seu pagamento',
+  aguardaTexto: 'Costuma levar só alguns segundos. Pode deixar esta página aberta.',
+  naoAchouTitulo: 'Não achamos esse pedido por aqui',
+  naoAchouTexto: 'Se você já pagou, chama a gente que a gente resolve. Volta pro início pra pedir de novo.',
+  tempoTitulo: 'Ainda não deu pra confirmar seu pagamento',
+  tempoTexto: 'Atualiza a página pra gente checar de novo. Se você já pagou, chama a gente que a gente resolve.',
+  inicio: 'Voltar para o início',
+}
+const mock = (estado, nome) => MOCK[estado].find((r) => r[0] === nome)
+const estiloDe = (o) => [o.ff, o.fs + '/' + o.lh, o.fw, 'cor ' + o.color, 'fundo ' + o.bg, 'borda ' + o.bt, 'sombra ' + o.shadow].join(' | ')
+const estiloMock = ([, , , , , ff, fs, lh, fw, color, bg, bt, shadow]) => estiloDe({ ff, fs, lh, fw, color, bg, bt, shadow })
+
+// console + requisicoes de uma pagina (LGPD) e a guarda do Stripe
+function vigiar(page, consoleMsgs, reqs) {
+  page.on('console', (msg) => consoleMsgs.push('[' + msg.type() + '] ' + msg.text()))
+  page.on('pageerror', (err) => consoleMsgs.push('[pageerror] ' + err.message))
+  page.on('request', (r) => reqs.push({ m: r.method(), url: r.url(), corpo: r.postData() || '' }))
+}
+async function dublarStripe(page, fugas) {
+  // qualquer coisa da familia stripe que NAO seja a pagina dublada: aborta e registra (reprova no fim)
+  await page.route(/^https?:\/\/([^/]*\.)?stripe\.(com|network)\//, (rota) => { fugas.push(rota.request().url().split(/[?#]/)[0]); return rota.abort() })
+  // registrada depois = tem precedencia: a pagina de pagamento e respondida pela regua, nada sai para a rede
+  await page.route('https://checkout.stripe.com/**', (rota) => rota.fulfill({ contentType: 'text/html', body: '<h1>Stripe (duble da regua)</h1>' }))
+}
+async function irAoStripeDuble(page) {
+  await page.getByRole('button', { name: /^Confirmar pedido/ }).click()
+  await page.waitForURL(RX_SESSAO_DUBLE)
+  const u = new URL(page.url())
+  return { id: u.pathname.split('/').pop(), cancel: decodeURIComponent(u.hash.slice('#cancel='.length)) }
+}
+// checkout.session.completed pago, assinado pelo algoritmo documentado com o segredo FICTICIO do apoio de testes
+async function enviarWebhook(server, idSessao, totalCentavos) {
+  const apoio = await server.ssrLoadModule('/tests/apoio/assinarWebhook.ts')
+  const corpo = JSON.stringify({ id: 'evt_test_regua', object: 'event', type: 'checkout.session.completed',
+    data: { object: { id: idSessao, object: 'checkout.session', payment_status: 'paid', amount_total: totalCentavos, currency: 'brl' } } })
+  const r = await fetch(BASE + '/api/stripe/webhook', { method: 'POST', body: corpo,
+    headers: { 'content-type': 'application/json', 'stripe-signature': apoio.assinarWebhook(corpo, apoio.SEGREDO_WEBHOOK_FICTICIO) } })
+  return r.status
+}
+const urlSucesso = (id) => BASE + '/?pagamento=sucesso&session_id=' + id
+const botaoConfirmar = (page) => page.evaluate(() => {
+  const b = Array.from(document.querySelectorAll('main button')).find((x) => /^Confirmar pedido/.test(x.textContent))
+  const c = getComputedStyle(b); const r = b.getBoundingClientRect(); const f = (n) => Math.round(n * 10) / 10
+  return { dis: b.disabled, attr: b.hasAttribute('disabled'), text: b.textContent, bg: c.backgroundColor, color: c.color, shadow: c.boxShadow, cursor: c.cursor, geo: [f(r.x), f(r.y), f(r.width), f(r.height)].join(',') }
+})
+const esperaDesabilitado = (page, v) => page.waitForFunction((want) => { const b = Array.from(document.querySelectorAll('main button')).find((x) => /^Confirmar pedido/.test(x.textContent)); return !!b && b.disabled === want }, v, { timeout: 4000 }).catch(() => null)
+
+// F3-2 (botao desabilitado durante o envio), F3-6 (alerta de erro de envio) e T.5 (hover depois de reabilitar).
+// O POST /api/pedidos e RETIDO e respondido 502 pela regua: nenhum pedido e criado (o 1o continua #1234).
+async function medirEnvio(page, kp) {
+  const E = 'K-envio'
+  const pend = []; let posts = 0
+  const reter = async (rota) => { posts++; await new Promise((ok) => pend.push(ok)); try { await rota.fulfill({ status: 502, contentType: 'application/json; charset=utf-8', body: '{"erro":"pagamento_indisponivel"}' }) } catch { /* pagina saiu */ } }
+  const soltar = () => { while (pend.length) pend.shift()() }
+  await page.route('**/api/pedidos', reter)
+  const btn = page.getByRole('button', { name: /^Confirmar pedido/ })
+
+  // 1) ponteiro fica em cima do botao durante todo o envio
+  await btn.click(); await esperaDesabilitado(page, true); await page.waitForTimeout(350)
+  let b = await botaoConfirmar(page)
+  chk('F3-2', E, 'enviando: <button> com o atributo disabled nativo', b.dis + ' ' + b.attr, 'true true')
+  chk('F3-2', E, 'enviando: rotulo inalterado (sem copy nova)', b.text, 'Confirmar pedido · R$ 105,00')
+  chk('F3-2', E, 'enviando: fundo --surface-inset | cor --text-muted | sem sombra | cursor not-allowed', [b.bg, b.color, b.shadow, b.cursor].join(' | '), [C.inset, C.muted, 'none', 'not-allowed'].join(' | '))
+  chk('F3-2', E, 'enviando: geometria do botao = K-P', b.geo, kp.confirmar ? [kp.confirmar.x, kp.confirmar.y, kp.confirmar.w, kp.confirmar.h].join(',') : 'K-P sem botao')
+  chk('F3-6', E, 'enviando: nenhum alerta', (await alerts(page)).length, 0)
+  await btn.click({ force: true, timeout: 2000 }).catch(() => {}); await page.waitForTimeout(150)
+  chk('F3-2', E, 'clique no botao desabilitado nao envia de novo (POSTs)', posts, 1)
+  soltar(); await page.locator('main p[role=alert]').waitFor(); await esperaDesabilitado(page, false); await page.waitForTimeout(350)
+  b = await botaoConfirmar(page)
+  chk('F3-2', E, 'erro de envio: botao reabilitado, rotulo inalterado', [b.dis, b.attr, b.text].join(' '), 'false false Confirmar pedido · R$ 105,00')
+  chk('T.5', E, 'reabilitado com o ponteiro EM CIMA: fundo --action-primary ou --action-primary-hover', b.bg, (v) => v === 'rgb(166, 43, 31)' || v === 'rgb(140, 35, 24)')
+  const al = await page.evaluate(() => {
+    const ps = Array.from(document.querySelectorAll('[role=alert]')); const p = ps[0]
+    const bt = Array.from(document.querySelectorAll('main button')).find((x) => /^Confirmar pedido/.test(x.textContent))
+    const c = getComputedStyle(p); const r = p.getBoundingClientRect(); const rb = bt.getBoundingClientRect(); const f = (n) => Math.round(n * 10) / 10
+    const cel = getComputedStyle(p.parentElement)
+    return { n: ps.length, tag: p.tagName, text: p.textContent, ff: c.fontFamily.split(',')[0], fs: c.fontSize, fw: c.fontWeight, lh: c.lineHeight, color: c.color,
+      m: [c.marginTop, c.marginRight, c.marginBottom, c.marginLeft].join(' '), irmao: p.previousElementSibling === bt, celula: cel.gridColumnStart + '/' + cel.gridColumnEnd, gap: f(r.y - rb.bottom), dx: f(r.x - rb.x), w: f(r.width) }
+  })
+  chk('F3-6', E, 'alerta: 1 so, <p role=alert>, copy literal (PG-3)', al.n + ' ' + al.tag + ' ' + al.text, '1 P ' + COPY.erroEnvio)
+  chk('F3-6', E, 'alerta: Karla --fs-caption 12px | --fw-bold 700 | --lh-body 18px | --danger', [al.ff, al.fs, al.fw, al.lh, al.color].join(' | '), ['Karla', '12px', '700', '18px', C.danger].join(' | '))
+  chk('F3-6', E, 'alerta: margin var(--sp-2) 0 0', al.m, '8px 0px 0px 0px')
+  chk('F3-6', E, 'alerta: logo abaixo do botao, na mesma celula 1/-1, 8px abaixo, mesma coluna, largura 718', [al.irmao, al.celula, al.gap, al.dx, al.w].join(' '), 'true 1/-1 8 0 718')
+  await foto(page, 'K-envio-erro')
+  await page.mouse.move(1275, 715); await page.waitForTimeout(350)
+  b = await botaoConfirmar(page)
+  chk('T.5', E, 'ponteiro saiu DEPOIS de reabilitar: fundo --action-primary, sem sombra', b.bg + ' | ' + b.shadow, C.primary + ' | none')
+
+  // 2) ponteiro sai de cima do botao ENQUANTO ele esta desabilitado (mouseleave pode nao disparar)
+  await btn.click(); await esperaDesabilitado(page, true)
+  chk('F3-6', E, 'nova tentativa limpa o alerta', (await alerts(page)).length, 0)
+  await page.mouse.move(1275, 715); await page.waitForTimeout(350)
+  soltar(); await page.locator('main p[role=alert]').waitFor(); await esperaDesabilitado(page, false); await page.waitForTimeout(350)
+  b = await botaoConfirmar(page)
+  chk('T.5', E, 'ponteiro saiu DURANTE o envio; reabilitado com o ponteiro FORA: fundo --action-primary, sem sombra', b.bg + ' | ' + b.shadow, C.primary + ' | none')
+  chk('F3-2', E, 'POSTs retidos pela regua (nenhum chegou ao servidor)', posts, 2)
+  await page.unroute('**/api/pedidos', reter)
+}
+
+// AvisoPagamento (F3-8, F3-9, F3-11) dentro da casca PaginaCartao (F3-13) + botao "Voltar para o inicio" (F3-10)
+async function medirAviso(page, E, L, titulo, texto) {
+  const a = await page.evaluate(() => {
+    const f = (n) => Math.round(n * 10) / 10
+    const g = (el) => { if (!el) return null; const r = el.getBoundingClientRect(); const c = getComputedStyle(el); return { tag: el.tagName, text: el.textContent, x: f(r.x), y: f(r.y), w: f(r.width), h: f(r.height), bottom: f(r.bottom), ff: c.fontFamily.split(',')[0], fs: c.fontSize, lh: c.lineHeight, fw: c.fontWeight, color: c.color, bg: c.backgroundColor, bt: c.borderTopWidth + ' ' + c.borderTopColor, shadow: c.boxShadow, m: [c.marginTop, c.marginRight, c.marginBottom, c.marginLeft].join(' ') } }
+    const main = document.querySelector('main'); const cw = main && main.firstElementChild; const cc = cw && cw.firstElementChild; const col = cc && cc.firstElementChild
+    const k = col ? Array.from(col.children) : []
+    const h = document.documentElement.outerHTML
+    return { cmain: g(main), cwrap: g(cw), ccard: g(cc), ccol: g(col), kids: k.map(g), dis: k[2] ? k[2].disabled : null,
+      tela: [!!document.querySelector('header'), !!document.querySelector('aside'), !!document.getElementById('nome'), document.querySelectorAll('main').length].join(' '),
+      lgpd: [/\d{3}\.\d{3}\.\d{3}-\d{2}/.test(h), h.includes('Ana Exemplo'), h.includes('90000-0000'), localStorage.length + sessionStorage.length, document.cookie === ''].join(' ') }
+  })
+  // F3-13: mesma casca do K-C (F2 linhas 51-53): x, y, largura e estilo iguais; a altura depende do conteudo
+  for (const m of ['cmain', 'cwrap', 'ccard', 'ccol']) {
+    const el = a[m]; const mk = mock('K-C', m)
+    if (!el) { chkOk('F3-13', E, m + ' existe no app', 'ausente', 'presente', false); continue }
+    chkOk('F3-13', E, 'casca ' + m + ' x,y,w = K-C', [el.x, el.y, el.w].join(','), [mk[1], mk[2], mk[3]].join(','), [el.x - mk[1], el.y - mk[2], el.w - mk[3]].every((d) => Math.abs(d) <= TOL))
+    chkOk('F3-13', E, 'casca ' + m + ' estilo = K-C', estiloDe(el), estiloMock(mk), estiloDe(el) === estiloMock(mk))
+  }
+  chk('F3-13', E, 'main max 1200 padding 32 (--sp-8) flex center; conteudo max 520', await css(page, 'main', ['max-width', 'padding-top', 'padding-left', 'display', 'justify-content']) + ' ' + await css(page, 'main > div', ['max-width']), '1200px 32px 32px flex center 520px')
+  chk('F3-13', E, 'card (ui/Card padding --sp-8) coluna gap 20 (--sp-5)', await css(page, 'main > div > div', ['padding-top', 'padding-left']) + ' ' + await css(page, 'main > div > div > div', ['flex-direction', 'row-gap']), '32px 32px column 20px')
+  const [h1, p, bt] = a.kids
+  chk(L, E, 'composicao: titulo > texto > botao (3 filhos)', a.kids.map((k) => k.tag).join(' '), 'H1 P BUTTON')
+  if (h1 && p && bt) {
+    chk(L, E, 'titulo: copy literal', h1.text, titulo)
+    chk(L, E, 'titulo: Young Serif --fs-title 28px / --lh-title 33.6px / 400 / --text-title, margem 0', [h1.ff, h1.fs, h1.lh, h1.fw, h1.color, h1.m].join(' | '), ['"Young Serif"', '28px', '33.6px', '400', C.title, '0px 0px 0px 0px'].join(' | '))
+    chk(L, E, 'texto: copy literal', p.text, texto)
+    chk(L, E, 'texto: Karla --fs-body 16px / --lh-body 24px / 400 / --text-body, margem 0', [p.ff, p.fs, p.lh, p.fw, p.color, p.m].join(' | '), ['Karla', '16px', '24px', '400', C.body, '0px 0px 0px 0px'].join(' | '))
+    chk(L, E, 'gaps titulo -> texto -> botao: 20 / 20', [p.y - h1.bottom, bt.y - p.bottom].map((n) => Math.round(n * 10) / 10).join(' / '), '20 / 20')
+    chk(L, E, 'titulo e texto: coluna do card (x 413, largura 454)', [h1.x, h1.w, p.x, p.w].join(' '), '413 454 413 454')
+    const ci = mock('K-C', 'cinicio')
+    chk('F3-10', E, 'botao: copy "Voltar para o inicio", habilitado', bt.text + ' ' + a.dis, COPY.inicio + ' false')
+    chk('F3-10', E, 'botao: ui/Button primary md fullWidth (estilo = K-C cinicio; x 413, 454x44)', estiloDe(bt) + ' @ ' + [bt.x, bt.w, bt.h].join(','), estiloMock(ci) + ' @ ' + [ci[1], ci[3], ci[4]].join(','))
+    chk(L, E, 'altura do titulo / do texto (relato: linhas)', h1.h + 'px (' + Math.round(h1.h / 33.6) + ') / ' + p.h + 'px (' + Math.round(p.h / 24) + ')', () => true, 'derivado')
+  }
+  chk(L, E, 'aviso substitui form + aside; header fica; 1 main', a.tela, 'true false false 1')
+  comparar('K-C', await medir(page, 'K-C'), () => 'F3-5', E, ['wrap', 'header', 'header-in', 'wordmark', 'tagline'])
+  chk(L, E, 'LGPD: DOM sem CPF/telefone/nome; storage 0; sem cookie', a.lgpd, 'false false false 0 true')
+}
+
+async function medirRetornos(browser, page, server, ir, vig) {
+  // pedido novo com o carrinho do K-V (Margherita M + Calabresa G, R$ 105,00), que fica SEM pagar
+  await page.goto(BASE + '/', { waitUntil: 'networkidle' }); await page.evaluate(() => document.fonts.ready)
+  await page.getByRole('button', { name: 'Ver o cardápio' }).click()
+  await ir.add('Margherita da casa'); await ir.add('Calabresa da Dona', 'G'); await ir.finalizar()
+  await page.getByLabel('Seu nome').fill('Ana Exemplo')
+  await page.getByLabel('Telefone (com DDD)').pressSequentially('11900000000')
+  const s = await irAoStripeDuble(page)
+
+  // F3-7 -- retorno cancelado: Checkout K-V com o carrinho restaurado e o formulario vazio
+  let E = 'R-cancelado'
+  chkOk('F3-7', E, 'cancel_url: so pagamento + ref (UUID), na origem da regua', s.cancel.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, '<uuid>'), BASE + '/?pagamento=cancelado&ref=<uuid>', new RegExp('^' + BASE + '/\\?pagamento=cancelado&ref=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', 'i').test(s.cancel))
+  await page.goto(s.cancel, { waitUntil: 'networkidle' })
+  await page.getByRole('heading', { name: /^Quase lá/ }).waitFor(); await page.evaluate(() => document.fonts.ready); await repousa(page)
+  let app = await medir(page, 'K-V')
+  comparar('K-V', app, () => 'F3-7', E)
+  chk('F3-7', E, 'formulario vazio: nome | telefone | checkbox | campo CPF | alertas', await page.evaluate(() => [document.getElementById('nome').value, document.getElementById('telefone').value, document.querySelector('[role=checkbox]').getAttribute('aria-checked'), !!document.getElementById('cpf'), document.querySelectorAll('[role=alert]').length].join(' | ')), ' |  | false | false | 0')
+  chk('F3-7', E, 'carrinho restaurado: itens / total / rotulo do botao habilitado', [[0, 1].map((i) => [app['aitem' + i + '-nome'], app['aitem' + i + '-sub'], app['aitem' + i + '-total']].map((x) => x && x.text).join(' / ')).join(' ; '), app.atotal && app.atotal.text, app.confirmar && app.confirmar.text, (await botaoConfirmar(page)).dis].join(' ; '), 'Margherita da casa / Tamanho M · 6 fatias / R$ 45,00 ; Calabresa da Dona / Tamanho G · 8 fatias / R$ 60,00 ; TotalR$ 105,00 ; Confirmar pedido · R$ 105,00 ; false')
+  chk('F3-7', E, 'URL limpa depois do retorno cancelado', page.url(), BASE + '/')
+  chk('F3-7', E, 'nada persiste (storage)', await page.evaluate(() => localStorage.length + ' ' + sessionStorage.length), '0 0')
+  await foto(page, 'R-cancelado')
+
+  // F3-8 -- retorno "aguardando": a sessao do pedido acima continua unpaid no duble
+  E = 'R-aguardando'
+  let consultas = 0
+  page.on('request', (r) => { if (r.url().includes('/api/pedidos/confirmacao')) consultas++ })
+  await page.goto(urlSucesso(s.id), { waitUntil: 'load' })
+  await page.locator('main h1').waitFor(); await page.evaluate(() => document.fonts.ready); await repousa(page)
+  await medirAviso(page, E, 'F3-8', COPY.aguardaTitulo, COPY.aguardaTexto)
+  chk('F3-8', E, 'URL mantida, so com pagamento e session_id', page.url(), urlSucesso(s.id))
+  await foto(page, 'R-aguardando')
+
+  // F3-5 -- "consultando": a consulta fica retida pela regua; F3-12 -- falha transitoria (502) cai em "aguardando"
+  E = 'R-consultando'
+  const pend = []
+  const reter = async (rota) => { await new Promise((ok) => pend.push(ok)); try { await rota.fulfill({ status: 502, contentType: 'application/json; charset=utf-8', body: '{"erro":"pagamento_indisponivel"}' }) } catch { /* pagina saiu */ } }
+  await page.route('**/api/pedidos/confirmacao**', reter)
+  await page.goto(urlSucesso(s.id), { waitUntil: 'load' })
+  await page.locator('header').waitFor(); await page.evaluate(() => document.fonts.ready); await repousa(page)
+  chk('F3-5', E, 'so o CardapioHeader: header | main | h1 | filhos do wrap | botoes fora do header', await page.evaluate(() => [!!document.querySelector('header'), document.querySelectorAll('main').length, document.querySelectorAll('h1').length, document.querySelector('#root > div').children.length, document.querySelectorAll('button').length - document.querySelectorAll('header button').length].join(' | ')), 'true | 0 | 0 | 1 | 0')
+  comparar('K-C', await medir(page, 'K-C'), () => 'F3-5', E, ['wrap', 'header', 'header-in', 'wordmark', 'tagline'])
+  chk('F3-5', E, 'URL mantida durante a consulta', page.url(), urlSucesso(s.id))
+  await foto(page, 'R-consultando')
+  while (pend.length) pend.shift()()
+  E = 'R-falha'
+  await page.locator('main h1').waitFor()
+  chk('F3-12', E, 'consulta 502 -> estado "aguardando" (mesma copy, sem copy nova)', await page.evaluate(() => [document.querySelector('main h1').textContent, document.querySelector('main p').textContent, document.querySelectorAll('[role=alert]').length].join(' | ')), [COPY.aguardaTitulo, COPY.aguardaTexto, 0].join(' | '))
+  chk('F3-12', E, 'URL mantida na falha transitoria', page.url(), urlSucesso(s.id))
+  while (pend.length) pend.shift()()
+  await page.unroute('**/api/pedidos/confirmacao**', reter)
+  while (pend.length) pend.shift()()
+
+  // achado 17 -- sair de "aguardando" pelo header: Home, URL limpa, consulta encerrada
+  await page.locator('header button').first().click()
+  await page.getByRole('button', { name: 'Ver o cardápio' }).waitFor()
+  const c0 = consultas; await page.waitForTimeout(4600)
+  chk('F3-8', 'R-saida', 'sair pelo header durante "aguardando": Home | URL limpa | consultas novas em 4,6 s', [await page.getByRole('button', { name: 'Ver o cardápio' }).count(), page.url(), consultas - c0].join(' | '), ['1', BASE + '/', '0'].join(' | '))
+
+  // F3-9 -- pedido nao encontrado (sessao que o servidor nao criou)
+  E = 'R-nao-encontrado'
+  await page.goto(urlSucesso('cs_test_inexistente'), { waitUntil: 'networkidle' })
+  await page.locator('main h1').waitFor(); await page.evaluate(() => document.fonts.ready); await repousa(page)
+  await medirAviso(page, E, 'F3-9', COPY.naoAchouTitulo, COPY.naoAchouTexto)
+  chk('F3-9', E, 'URL limpa (404 e desfecho final)', page.url(), BASE + '/')
+  await foto(page, 'R-nao-encontrado')
+  await page.locator('main button').click()
+  chk('F3-10', E, '"Voltar para o inicio" -> Home | URL limpa', [await page.getByRole('button', { name: 'Ver o cardápio' }).count(), page.url()].join(' | '), '1 | ' + BASE + '/')
+
+  // F3-11 -- tempo esgotado: 30 consultas sem "pago". Pagina propria com o relogio do Playwright (2 s por volta),
+  // para nao esperar 60 s reais; as consultas vao ao servidor da regua (duble: sempre unpaid).
+  E = 'R-tempo-esgotado'
+  const ctx2 = await browser.newContext({ viewport: { width: 1280, height: 720 } })
+  try {
+    const p2 = await ctx2.newPage(); vigiar(p2, vig.consoleMsgs, vig.reqs); await dublarStripe(p2, vig.fugas)
+    let n2 = 0
+    p2.on('request', (r) => { if (r.url().includes('/api/pedidos/confirmacao')) n2++ })
+    await p2.clock.install()
+    await p2.goto(urlSucesso(s.id), { waitUntil: 'load' })
+    await p2.locator('main h1').waitFor()
+    const h1Antes = await p2.locator('main h1').textContent()
+    let voltas = 0
+    while (voltas < 120 && (await p2.locator('main h1').textContent()) === h1Antes) { await p2.clock.runFor(2000); await p2.waitForTimeout(60); voltas++ }
+    await p2.evaluate(() => document.fonts.ready); await repousa(p2)
+    chk('F3-11', E, 'consultas ate o tempo esgotado: 30 (31 em dev: +1 do StrictMode)', n2, (v) => Number(v) === 30 || Number(v) === 31)
+    await medirAviso(p2, E, 'F3-11', COPY.tempoTitulo, COPY.tempoTexto)
+    chk('F3-11', E, 'URL mantida (F5 e o "checar de novo")', p2.url(), urlSucesso(s.id))
+    const n3 = n2; await p2.clock.runFor(10000); await p2.waitForTimeout(200)
+    chk('F3-11', E, 'depois do tempo esgotado nao ha consulta nova (10 s de relogio)', n2 - n3, 0)
+    await foto(p2, 'R-tempo-esgotado')
+    await p2.reload({ waitUntil: 'load' })
+    await p2.locator('main h1').waitFor()
+    chk('F3-11', E, 'F5 retoma a consulta (volta a "aguardando"; URL mantida)', (await p2.locator('main h1').textContent()) + ' | ' + p2.url(), COPY.aguardaTitulo + ' | ' + urlSucesso(s.id))
+    await p2.locator('main button').click()
+    chk('F3-10', E, '"Voltar para o inicio" -> Home | URL limpa', [await p2.getByRole('button', { name: 'Ver o cardápio' }).count(), p2.url()].join(' | '), '1 | ' + BASE + '/')
+  } finally {
+    await ctx2.close()
+  }
+}
+
 // Prancha I: monta o ui/Input real numa pagina virtual (nada no codigo de produto), mesmo leiaute do harness
 const ENTRADA_PRANCHA = [
   "import { createElement as h, useState } from 'react'",
@@ -578,17 +835,26 @@ async function medirPrancha(page) {
 }
 
 async function main() {
-  const server = await createServer({ server: { port: PORT, strictPort: true }, logLevel: 'silent', plugins: [pluginPrancha] })
+  // mode 'e2e': vite.config.ts nao le o .env e o plugin injeta o gateway duble -- a regua nunca fala com o Stripe
+  const server = await createServer({ mode: 'e2e', server: { port: PORT, strictPort: true }, logLevel: 'silent', plugins: [pluginPrancha] })
+  if (server.config.mode !== 'e2e') { await server.close(); throw new Error('regua fora do mode e2e: abortada antes de qualquer clique em "Confirmar pedido"') }
   await server.listen()
   const browser = await chromium.launch()
   const consoleMsgs = []
+  const reqs = []
+  const fugas = []
+  // log do servidor (o plugin roda neste processo e so escreve por console.error, com codigo fixo)
+  const logServidor = []
+  const errOriginal = console.error
+  console.error = (...a) => { logServidor.push(a.map(String).join(' ')) }
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 720 } })
-    page.on('console', (msg) => consoleMsgs.push('[' + msg.type() + '] ' + msg.text()))
-    page.on('pageerror', (err) => consoleMsgs.push('[pageerror] ' + err.message))
+    vigiar(page, consoleMsgs, reqs)
+    await dublarStripe(page, fugas)
     await page.goto('http://localhost:' + PORT + '/', { waitUntil: 'networkidle' })
     await page.evaluate(() => document.fonts.ready)
     chk('-', 'ambiente', 'fontes Young Serif + Karla carregadas', await page.evaluate(() => document.fonts.check('16px "Young Serif"') + ' ' + document.fonts.check('16px Karla')), 'true true')
+    chk('F3-4', 'ambiente', 'servidor da regua em mode e2e (gateway duble, sem .env)', server.config.mode, 'e2e')
     const url0 = page.url()
     const card = (n) => page.locator('main div').filter({ has: page.getByRole('heading', { name: n }) }).filter({ has: page.getByRole('button', { name: 'Adicionar', exact: true }) }).last()
     const add = async (n, tam) => { if (tam) await card(n).getByRole('button', { name: new RegExp('^' + tam) }).click(); await card(n).getByRole('button', { name: 'Adicionar', exact: true }).click() }
@@ -612,6 +878,7 @@ async function main() {
     app = await medir(page, 'K-E')
     comparar('K-E', app); await extrasForm(page, 'K-E', app); await extrasKE(page)
     await foto(page, 'K-E')
+    chk('F3-2', 'K-E', 'tentativa com erros de validacao nao envia nada ao servidor (POSTs em /api)', reqs.filter((r) => r.url.includes('/api/')).length, 0)
 
     await page.getByRole('button', { name: /Voltar ao card/ }).click()
     await finalizar()
@@ -624,11 +891,21 @@ async function main() {
     comparar('K-P', app); hints('K-P', app); await extrasForm(page, 'K-P', app); await extrasKP(page)
     await foto(page, 'K-P')
 
-    await page.getByRole('button', { name: /^Confirmar pedido/ }).click()
+    // F3-2, F3-6, T.5: "enviando" e erro de envio, com o POST retido pela regua (nenhum pedido criado)
+    await medirEnvio(page, app)
+    await repousa(page)
+
+    // K-C pelo fluxo novo (T11): pagina do Stripe dublada -> webhook assinado -> success_url na porta da regua
+    const pago = await irAoStripeDuble(page)
+    chk('F3-4', 'K-C', 'clique em Confirmar leva a pagina DUBLADA do Stripe (sessao do gateway duble)', pago.id, /^cs_test_e2e_\d+$/)
+    chk('F3-4', 'K-C', 'webhook checkout.session.completed (paid, 10500, brl) assinado com o segredo ficticio -> 200', await enviarWebhook(server, pago.id, 10500), 200)
+    await page.goto(urlSucesso(pago.id), { waitUntil: 'networkidle' })
     await page.getByText('Sua pizza já vai pro forno!').waitFor()
+    await page.evaluate(() => document.fonts.ready)
     await repousa(page)
     app = await medir(page, 'K-C')
     comparar('K-C', app); hints('K-C', app); await extrasKC(page, app)
+    chk('F3-4', 'K-C', 'URL limpa no desfecho pago', page.url(), url0)
     await foto(page, 'K-C')
 
     await page.getByRole('button', { name: 'Voltar para o início' }).click()
@@ -640,22 +917,46 @@ async function main() {
     app = await medir(page, 'K-$')
     await extrasKdin(page, app)
     await foto(page, 'K-$')
-    chk(4, 'K-$', 'URL nunca mudou (sem window.location)', page.url(), url0)
+    chk(4, 'K-$', 'URL final = URL inicial (sem router; a URL de retorno do pagamento foi limpa)', page.url(), url0)
     chk(64, 'K-$', 'nada persiste (localStorage/sessionStorage vazios)', await page.evaluate(() => localStorage.length + ' ' + sessionStorage.length), '0 0')
+
+    // estados novos do retorno do pagamento (F3-5, F3-7 a F3-13)
+    await medirRetornos(browser, page, server, { add, finalizar }, { consoleMsgs, reqs, fugas })
 
     await medirPrancha(page)
   } finally {
+    console.error = errOriginal
     await browser.close()
     await server.close()
   }
 
+  // LGPD e Stripe (Feature 3): URLs, corpos, console, log do servidor e requisicoes a familia stripe
+  const tem = (s) => DADOS_PESSOAIS.filter((d) => s.includes(d))
+  const urlsRuins = reqs.filter((r) => { let dec = r.url; try { dec = decodeURIComponent(r.url) } catch { /* fica a crua */ } return tem(r.url).length || tem(dec).length })
+  chk('F3-LGPD', 'geral', 'requisicoes com dado pessoal na URL (crua ou decodificada), de ' + reqs.length, urlsRuins.length, 0)
+  const comCorpo = [...new Set(reqs.filter((r) => tem(r.corpo).length).map((r) => r.m + ' ' + new URL(r.url).pathname))]
+  chk('F3-LGPD', 'geral', 'unico lugar por onde nome/telefone/CPF saem do navegador', comCorpo.join(' ; '), 'POST /api/pedidos')
+  const externos = [...new Set(reqs.map((r) => new URL(r.url).host).filter((h) => h !== 'localhost:' + PORT))].sort()
+  chk('F3-3', 'geral', 'hosts externos pedidos pelo navegador (relato; checkout.stripe.com e respondido pela regua)', externos.join(' '), () => true, 'derivado')
+  chk('F3-3', 'geral', 'requisicoes a *.stripe.com fora da pagina dublada (abortadas)', fugas.length + (fugas.length ? ' ' + fugas.join(' ') : ''), '0')
+  chk('F3-LGPD', 'geral', 'console do navegador com nome/telefone ficticios', consoleMsgs.filter((s) => s.includes('Ana Exemplo') || s.includes('90000-0000') || s.includes('11900000000')).length, 0)
+  chk('F3-LGPD', 'geral', 'log do servidor: linhas fora do formato "[pagamento] <codigo fixo>" ou com dado pessoal, de ' + logServidor.length, logServidor.filter((s) => !/^\[pagamento\] [a-z_]+( [A-Za-z0-9_-]+\/[A-Za-z0-9_-]+)?$/.test(s) || tem(s).length || RX_CPF.test(s)).length, 0)
+
   const comCpf = consoleMsgs.filter((s) => RX_CPF.test(s))
   console.log('console do navegador: ' + consoleMsgs.length + ' mensagem(ns); com padrao de CPF/telefone: ' + comCpf.length)
   for (const s of consoleMsgs) console.log('  ' + esconde(s))
+  console.log('log do servidor da regua: ' + logServidor.length + ' linha(s)')
+  for (const s of logServidor) console.log('  ' + esconde(s))
   const falhas = results.filter((x) => !x.ok && x.tipo === 'implementa')
   const der = results.filter((x) => x.tipo === 'derivado')
   const okImpl = results.filter((x) => x.ok && x.tipo === 'implementa').length
+  const novas = results.filter((x) => /^(F3-|T\.5)/.test(String(x.linha))).length
   console.log('\nverificacoes: ' + results.length + ' | implementa ok: ' + okImpl + ' | divergencias implementa: ' + falhas.length + ' | derivado/nao verificado: ' + der.length)
+  console.log('  inventario F2 (linhas 1-71): ' + (results.length - novas) + ' | inventario F3 (pagamento, F3-n e T.5): ' + novas)
+  if (process.env.PARIDADE_DETALHE) {
+    console.log('\n-- detalhe das medidas da Feature 3 (PARIDADE_DETALHE)')
+    for (const x of results.filter((y) => /^(F3-|T\.5)/.test(String(y.linha)))) console.log('  [' + (x.ok ? 'ok' : 'DIVERGE') + '] ' + x.linha + ' ' + x.estado + ' ' + x.desc + ': app=' + esconde(x.actual) + ' | esperado=' + esconde(x.expected))
+  }
   console.log('\n-- derivado / nao verificado (relato, nao reprova)')
   for (const x of der) console.log('  [' + (x.ok ? 'bate' : 'DIFERE') + '] L' + x.linha + ' ' + x.estado + ' ' + x.desc + ': app=' + esconde(x.actual) + ' | inventario=' + esconde(x.expected))
   if (falhas.length) {

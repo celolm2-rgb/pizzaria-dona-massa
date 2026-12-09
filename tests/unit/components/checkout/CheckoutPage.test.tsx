@@ -1,10 +1,11 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CheckoutPage } from '../../../../src/components/checkout/CheckoutPage'
 import { ResumoPedido } from '../../../../src/components/checkout/ResumoPedido'
 import { itemResumoDe } from '../../../../src/components/checkout/itemResumoDe'
 import type { ItemCarrinho } from '../../../../src/domain/carrinho'
+import type { DadosCliente } from '../../../../src/domain/cliente'
 
 const margheritaM: ItemCarrinho = { key: 'margherita-M', nome: 'Margherita da casa', tam: 'M', preco: 45, qty: 1 }
 const calabresaG: ItemCarrinho = { key: 'calabresa-G', nome: 'Calabresa da Dona', tam: 'G', preco: 60, qty: 1 }
@@ -314,12 +315,158 @@ describe('CheckoutPage — LGPD (guarda)', () => {
     await user.type(screen.getByLabelText('CPF'), '12345678909')
     await user.click(confirmar())
     expect(onConfirmar).toHaveBeenCalledTimes(1)
-    const argumentos = espioes.flatMap((e) => e.mock.calls.flat().map((a) => String(a)))
+    const argumentos = espioes.flatMap((e) => e.mock.calls.flat().map(textoDoArgumento))
     for (const a of argumentos) {
+      expect(a).not.toContain('11900000000')
       expect(a).not.toContain('12345678909')
       expect(a).not.toContain('123.456.789-09')
       expect(a).not.toContain('Ana Exemplo')
       expect(a).not.toContain('90000-0000')
+    }
+  })
+})
+
+const ALERTA_ENVIO = 'Não deu pra abrir o pagamento agora. Tenta de novo daqui a pouquinho?'
+
+/**
+ * Texto de um argumento de console, pelas DUAS formas, concatenadas: `String(a)` enxerga `Error` (cujo JSON é
+ * "{}") e `JSON.stringify(a)` enxerga objeto comum (cujo `String` é "[object Object]").
+ */
+function textoDoArgumento(argumento: unknown): string {
+  return `${String(argumento)} ${JSON.stringify(argumento) ?? ''}`
+}
+
+function promessaControlada() {
+  let resolver!: () => void
+  let rejeitar!: (erro: Error) => void
+  const promessa = new Promise<void>((resolve, reject) => {
+    resolver = resolve
+    rejeitar = reject
+  })
+  return { promessa, resolver, rejeitar }
+}
+
+async function preencherValido(user: ReturnType<typeof userEvent.setup>) {
+  await user.type(screen.getByLabelText('Seu nome'), 'Ana Exemplo')
+  await user.type(screen.getByLabelText('Telefone (com DDD)'), '11900000000')
+}
+
+function renderEnvio(onConfirmar: (dados: DadosCliente) => Promise<void>) {
+  const user = userEvent.setup()
+  render(<CheckoutPage carrinho={[margheritaM]} onVoltar={vi.fn()} onConfirmar={onConfirmar} />)
+  return user
+}
+
+describe('CheckoutPage — envio para o pagamento (PG-3, PG-5)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('enquanto envia: botão desabilitado com o MESMO rótulo; um 2º clique não envia de novo', async () => {
+    const envio = promessaControlada()
+    const onConfirmar = vi.fn(() => envio.promessa)
+    const user = renderEnvio(onConfirmar)
+    await preencherValido(user)
+    expect(confirmar()).toBeEnabled()
+    await user.click(confirmar())
+    expect(confirmar()).toBeDisabled() // o nome acessível continua "Confirmar pedido · R$ 57,00"
+    expect(confirmar()).toHaveStyle({ background: 'var(--surface-inset)', color: 'var(--text-muted)' })
+    await user.click(confirmar())
+    fireEvent.click(confirmar())
+    expect(onConfirmar).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('envio aceito: o botão continua desabilitado (a página está saindo) e não há alerta', async () => {
+    const envio = promessaControlada()
+    const user = renderEnvio(() => envio.promessa)
+    await preencherValido(user)
+    await user.click(confirmar())
+    await act(async () => {
+      envio.resolver()
+    })
+    expect(confirmar()).toBeDisabled()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('envio rejeitado: botão habilitado e alerta com a copy de PG-3, logo abaixo do botão, só com tokens', async () => {
+    const envio = promessaControlada()
+    const user = renderEnvio(() => envio.promessa)
+    await preencherValido(user)
+    await user.click(confirmar())
+    await act(async () => {
+      envio.rejeitar(new Error('Falha no pagamento'))
+    })
+    expect(confirmar()).toBeEnabled()
+    const alerta = screen.getByRole('alert')
+    expect(alerta).toHaveTextContent(ALERTA_ENVIO)
+    expect(alerta.textContent).toBe(ALERTA_ENVIO)
+    expect(alerta.tagName).toBe('P')
+    expect(alerta.previousElementSibling).toBe(confirmar())
+    expect(alerta.parentElement?.getAttribute('style')).toContain('grid-column: 1 / -1')
+    expect(alerta).toHaveStyle({
+      fontSize: 'var(--fs-caption)',
+      fontWeight: 'var(--fw-bold)',
+      lineHeight: 'var(--lh-body)',
+      color: 'var(--danger)',
+    })
+    expect(alerta.getAttribute('style')).toContain('margin: var(--sp-2) 0 0')
+  })
+
+  it('novo clique depois do erro limpa o alerta e envia de novo', async () => {
+    const segundo = promessaControlada()
+    const onConfirmar = vi
+      .fn<(dados: DadosCliente) => Promise<void>>()
+      .mockRejectedValueOnce(new Error('Falha no pagamento'))
+      .mockReturnValueOnce(segundo.promessa)
+    const user = renderEnvio(onConfirmar)
+    await preencherValido(user)
+    await user.click(confirmar())
+    expect(await screen.findByRole('alert')).toHaveTextContent(ALERTA_ENVIO)
+    await user.click(confirmar())
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(confirmar()).toBeDisabled()
+    expect(onConfirmar).toHaveBeenCalledTimes(2)
+  })
+
+  it('com erro de validação nada é enviado e o botão segue habilitado', async () => {
+    const onConfirmar = vi.fn(async () => {})
+    const user = renderEnvio(onConfirmar)
+    await user.click(confirmar())
+    expect(onConfirmar).not.toHaveBeenCalled()
+    expect(confirmar()).toBeEnabled()
+  })
+
+  it('pageshow com persisted=true (volta pelo histórico) reabilita o botão; persisted=false não', async () => {
+    const envio = promessaControlada()
+    const user = renderEnvio(() => envio.promessa)
+    await preencherValido(user)
+    await user.click(confirmar())
+    expect(confirmar()).toBeDisabled()
+    act(() => {
+      window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: false }))
+    })
+    expect(confirmar()).toBeDisabled()
+    act(() => {
+      window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
+    })
+    expect(confirmar()).toBeEnabled()
+  })
+
+  it('LGPD: com o envio rejeitado, nenhum console e nada na tela fora dos campos traz dado pessoal', async () => {
+    const metodos = ['log', 'info', 'warn', 'error', 'debug'] as const
+    const espioes = metodos.map((m) => vi.spyOn(console, m).mockImplementation(() => {}))
+    const user = renderEnvio(() => Promise.reject(new Error('Falha no pagamento')))
+    await preencherValido(user)
+    await user.click(caixaCPF())
+    await user.type(screen.getByLabelText('CPF'), '12345678909')
+    await user.click(confirmar('R$ 57,00'))
+    const alerta = await screen.findByRole('alert')
+    const argumentos = espioes.flatMap((e) => e.mock.calls.flat().map(textoDoArgumento))
+    for (const texto of [...argumentos, alerta.textContent ?? '']) {
+      for (const dado of ['12345678909', '123.456.789-09', 'Ana Exemplo', '90000-0000', '11900000000']) {
+        expect(texto).not.toContain(dado)
+      }
     }
   })
 })

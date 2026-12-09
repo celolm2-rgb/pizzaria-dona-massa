@@ -9,11 +9,14 @@ const COPY_ERRO_TELEFONE: Record<ErroTelefone, string> = {
   incompleto: 'Esse telefone parece incompleto — confere o DDD?',
 }
 const COPY_ERRO_CPF: Record<ErroCPF, string> = { invalido: 'Esse CPF não confere. Dá uma olhadinha nos números?' }
+const COPY_ERRO_ENVIO = 'Não deu pra abrir o pagamento agora. Tenta de novo daqui a pouquinho?' // PG-3
 
 export interface FormularioClienteProps {
   valores: DadosCliente
   erros: ErrosCliente // já filtrados por `tentou`
   rotuloConfirmar: string
+  enviando: boolean // do clique até o navegador sair para o Stripe (PG-5)
+  erroEnvio: boolean // a criação do pagamento falhou (PG-3)
   onNome: (valor: string) => void
   onTelefone: (valor: string) => void
   onQuerCPF: (marcado: boolean) => void
@@ -25,6 +28,8 @@ export function FormularioCliente({
   valores,
   erros,
   rotuloConfirmar,
+  enviando,
+  erroEnvio,
   onNome,
   onTelefone,
   onQuerCPF,
@@ -89,9 +94,23 @@ export function FormularioCliente({
           />
         )}
         <div style={{ gridColumn: '1 / -1', marginTop: 'var(--sp-2)' }}>
-          <Button variant="primary" size="md" fullWidth onClick={onConfirmar}>
+          <Button variant="primary" size="md" fullWidth disabled={enviando} onClick={onConfirmar}>
             {rotuloConfirmar}
           </Button>
+          {erroEnvio && (
+            <p
+              role="alert"
+              style={{
+                margin: 'var(--sp-2) 0 0',
+                fontSize: 'var(--fs-caption)',
+                fontWeight: 'var(--fw-bold)',
+                lineHeight: 'var(--lh-body)',
+                color: 'var(--danger)',
+              }}
+            >
+              {COPY_ERRO_ENVIO}
+            </p>
+          )}
         </div>
       </div>
     </Card>
