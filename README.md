@@ -1,8 +1,6 @@
 # Pizzaria Dona Massa
 
-Cardápio digital de uma pizzaria artesanal de bairro: montagem de pizza (sabor, tamanho e
-extras) e carrinho de pedidos, além da landing page de apresentação. Construído com
-React + TypeScript + Vite, seguindo fielmente um design system importado do Claude Design.
+Cardápio digital de uma pizzaria artesanal de bairro fictícia: montagem de pizza (sabor, tamanho e extras) e carrinho de pedidos, além da landing page de apresentação. Construído com React + TypeScript + Vite, seguindo fielmente um design system importado do Claude Design.
 
 ## Stack
 
